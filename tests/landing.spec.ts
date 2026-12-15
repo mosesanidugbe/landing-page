@@ -1,0 +1,142 @@
+import {test,expect} from "@playwright/test";
+import AxeBuilder from "@axe-core/playwright";
+
+for(const width of [320,360,390,430,768,1024,1440,1920]){
+  test(`no overflow, no errors and intact sections at ${width}px`,async({page})=>{
+    const errors:string[]=[];
+    page.on("pageerror",err=>errors.push(err.message));
+    page.on("console",msg=>{if(msg.type()==="error")errors.push(msg.text());});
+    await page.setViewportSize({width,height:850});
+    await page.goto("/");
+    await expect(page.getByRole("heading",{level:1})).toContainText("Own the land.");
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    for(const id of ["about","opportunities","farms","process","estimator","gallery","faq","contact"])await expect(page.locator(`#${id}`)).toBeVisible();
+    await expect(page.locator(".hero img")).toHaveJSProperty("complete",true);
+    expect(await page.locator(".hero img").evaluate((img:HTMLImageElement)=>img.naturalWidth)).toBeGreaterThan(0);
+    if(width<1024)await expect(page.getByRole("button",{name:"Open navigation"})).toBeVisible();
+    else await expect(page.getByRole("navigation",{name:"Primary"})).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+}
+test("mobile drawer traps focus, locks scroll, returns focus, dismisses outside, and navigates",async({page})=>{
+  await page.setViewportSize({width:390,height:844});
+  await page.goto("/");
+  const open=page.getByRole("button",{name:"Open navigation"});
+  const modal=page.getByRole("dialog");
+  const header=await page.locator(".header .brand").first().boundingBox();
+  await open.click();
+  await expect(modal).toBeVisible();
+  await expect(modal.getByRole("button",{name:"Close navigation"})).toBeFocused();
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.style.overflow)).toBe("hidden");
+  await page.keyboard.press("Tab");
+  expect(await page.evaluate(()=>Boolean(document.activeElement?.closest("dialog")))).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(modal).not.toBeVisible();
+  await expect(open).toBeFocused();
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.style.overflow)).toBe("");
+  expect(await page.locator(".header .brand").first().boundingBox()).toEqual(header);
+  await open.click();
+  await page.waitForTimeout(300);
+  await page.mouse.click(371,180);
+  await expect(modal).not.toBeVisible();
+  await open.click();
+  await modal.getByRole("link",{name:"Our Farms"}).click();
+  await expect(page).toHaveURL(/#farms$/);
+  await expect(page.locator("#farms")).toBeFocused();
+  await expect(page.locator(".header")).toHaveClass(/header-solid/);
+});
+test("desktop anchors and skip link work",async({page})=>{
+  await page.goto("/");
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("link",{name:"Skip to content"})).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("main")).toBeFocused();
+  await page.getByRole("navigation",{name:"Primary"}).getByRole("link",{name:"About"}).click();
+  await expect(page).toHaveURL(/#about$/);
+  await expect(page.locator(".header")).toHaveClass(/header-solid/);
+});
+test("model tabs support arrow and boundary keys and prefill the estimator",async({page})=>{
+  await page.goto("/");
+  const own=page.getByRole("tab",{name:"01 Own",exact:true});
+  await own.click();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("tab",{name:"02 Grow"})).toBeFocused();
+  await expect(page.getByRole("tabpanel")).toContainText("A season of growing.");
+  await page.keyboard.press("End");
+  await expect(page.getByRole("tabpanel")).toContainText("Your land, put to work.");
+  await page.keyboard.press("Home");
+  await expect(own).toBeFocused();
+  await page.getByRole("link",{name:"Estimate this model"}).click();
+  await expect(page).toHaveURL(/model=own#estimator$/);
+  const calculator=page.locator("#estimator");
+  await expect(calculator.getByLabel("Participation model")).toHaveValue("own");
+  await expect(calculator.getByLabel("Crop",{exact:true})).toBeDisabled();
+});
+test("estimator handles edits, range, invalid values and reset",async({page})=>{
+  await page.goto("/");
+  const section=page.locator("#estimator");
+  const total=section.locator("output");
+  await expect(total).toContainText("1,620,000");
+  await section.getByLabel("Participation model").selectOption("grow");
+  await section.getByLabel("Crop",{exact:true}).selectOption("cucumber");
+  const size=section.getByLabel("Plot size (m²)",{exact:true});
+  await size.fill("250");
+  await expect(total).toContainText("90,000");
+  await size.fill("251");
+  await expect(section.getByText("Enter 250 to 5,000 m²")).toBeVisible();
+  await expect(total).toHaveText("—");
+  await section.getByRole("slider").press("End");
+  await expect(total).toContainText("1,800,000");
+  await section.getByRole("button",{name:"Reset"}).click();
+  await expect(total).toContainText("1,620,000");
+});
+test("FAQ keyboard interactions",async({page})=>{
+  await page.goto("/");
+  const item=page.getByRole("button",{name:"Can I choose which crop to grow?"});
+  await item.focus();
+  await page.keyboard.press("Enter");
+  await expect(item).toHaveAttribute("aria-expanded","true");
+  await expect(page.getByRole("button",{name:"What does land ownership mean here?"})).toHaveAttribute("aria-expanded","false");
+  await page.keyboard.press("Space");
+  await expect(item).toHaveAttribute("aria-expanded","false");
+});
+test("enquiry errors focus first field; valid submission stays local",async({page})=>{
+  const posts:string[]=[];
+  page.on("request",r=>{if(r.method()==="POST")posts.push(r.url());});
+  await page.goto("/");
+  const form=page.locator(".enquiry-form");
+  await form.getByRole("button",{name:"Try enquiry"}).click();
+  await expect(form.getByLabel("Full name")).toBeFocused();
+  await expect(form.getByText("Enter a name between")).toBeVisible();
+  await form.getByLabel("Full name").fill("Ada Okafor");
+  await form.getByLabel("Email address").fill("ada@example.com");
+  await form.getByLabel("Participation model").selectOption("both");
+  await form.getByLabel("Message").fill("This is a fictional enquiry.");
+  await form.getByRole("button",{name:"Try enquiry"}).click();
+  await expect(form.getByRole("status")).toContainText("No enquiry was sent or saved.");
+  expect(posts).toEqual([]);
+});
+test("reduced motion keeps content visible and uses immediate interactions",async({page})=>{
+  await page.emulateMedia({reducedMotion:"reduce"});
+  await page.setViewportSize({width:360,height:800});
+  await page.goto("/");
+  expect(await page.getByRole("heading",{level:1}).evaluate(el=>getComputedStyle(el).animationDuration)).toBe("0s");
+  await page.getByRole("button",{name:"Open navigation"}).click();
+  await page.getByRole("button",{name:"Close navigation"}).click();
+  await expect(page.getByRole("dialog")).not.toBeVisible();
+});
+test("without JavaScript content is visible, enquiry cannot submit",async({browser,baseURL})=>{
+  const context=await browser.newContext({javaScriptEnabled:false});
+  const page=await context.newPage();await page.goto(baseURL!);
+  await expect(page.getByRole("heading",{level:1})).toBeVisible();
+  await expect(page.getByRole("button",{name:"Try enquiry"})).toBeDisabled();
+  await context.close();
+});
+test("automated accessibility on page and open mobile drawer",async({page})=>{
+  await page.setViewportSize({width:390,height:844});await page.goto("/");
+  await page.waitForTimeout(850);
+  expect((await new AxeBuilder({page}).withTags(["wcag2a","wcag2aa","wcag21aa"]).analyze()).violations).toEqual([]);
+  await page.getByRole("button",{name:"Open navigation"}).click();
+  await page.waitForTimeout(350);
+  expect((await new AxeBuilder({page}).withTags(["wcag2a","wcag2aa","wcag21aa"]).analyze()).violations).toEqual([]);
+});
